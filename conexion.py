@@ -30,6 +30,18 @@ class Conexion:
             )
     
     def obtener_conexion(self):
+        # Verifica que la conexión siga viva; si MySQL se cayó,
+        # se reconstruye automáticamente en la siguiente consulta.
+        try:
+            self.__connection.ping()
+        except Exception:
+            self.__connection = MySQLdb.connect(
+                host=config_bd['host'],
+                port=config_bd['port'],
+                user=config_bd['user'],
+                passwd=config_bd['password'],
+                database=config_bd['database']
+            )
         return self.__connection
 
 class ActiveRecord(ABC):

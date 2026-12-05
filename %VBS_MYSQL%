@@ -1,0 +1,2 @@
+Set sh = CreateObject(Wscript.Shell
+sh.Run %XAMPP_DIR%mysqlbinmysqld.exe" --defaults-file=%XAMPP_DIR%mysqlbinmy.ini "--standalone, 0, False)

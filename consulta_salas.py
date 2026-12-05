@@ -1,5 +1,6 @@
 import os
 import hashlib
+import MySQLdb
 from abc import ABC, abstractmethod
 from conexion import Conexion, ActiveRecord
 
@@ -150,16 +151,120 @@ class Sala(ActiveRecord):
         return self.__estado
 
     def guardar(self):
-        pass
+
+        cnn = Conexion().obtener_conexion()
+        cursor = cnn.cursor()
+
+        try:
+
+            cursor.execute(
+                """
+                INSERT INTO Sala
+                (nombre, ubicacion, capacidad, estado)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (
+                    self.__nombre,
+                    self.__ubicacion,
+                    self.__capacidad,
+                    self.__estado
+                )
+            )
+
+            self.__id_sala = cursor.lastrowid
+
+            cnn.commit()
+
+        except Exception:
+            cnn.rollback()
+            raise
+
+        finally:
+            cursor.close()
 
     def actualizar(self) -> None:
-        pass
+
+        if self.__id_sala is None:
+            raise ValueError("No se puede actualizar una sala sin ID.")
+
+        cnn = Conexion().obtener_conexion()
+        cursor = cnn.cursor()
+
+        try:
+
+            cursor.execute(
+                """
+                UPDATE Sala
+                SET nombre = %s,
+                    ubicacion = %s,
+                    capacidad = %s,
+                    estado = %s
+                WHERE id_sala = %s
+                """,
+                (
+                    self.__nombre,
+                    self.__ubicacion,
+                    self.__capacidad,
+                    self.__estado,
+                    self.__id_sala
+                )
+            )
+
+            if cursor.rowcount == 0:
+                raise ValueError(f"No existe una sala con ID {self.__id_sala}.")
+
+            cnn.commit()
+
+        except ValueError:
+            cnn.rollback()
+            raise
+
+        except Exception:
+            cnn.rollback()
+            raise
+
+        finally:
+            cursor.close()
 
     def eliminar(self) -> None:
-        pass
+
+        if self.__id_sala is None:
+            raise ValueError("No se puede eliminar una sala sin ID.")
+
+        cnn = Conexion().obtener_conexion()
+        cursor = cnn.cursor()
+
+        try:
+
+            cursor.execute(
+                "DELETE FROM Sala WHERE id_sala = %s",
+                (self.__id_sala,)
+            )
+
+            if cursor.rowcount == 0:
+                raise ValueError(f"No existe una sala con ID {self.__id_sala}.")
+
+            cnn.commit()
+
+        except MySQLdb.IntegrityError:
+            cnn.rollback()
+            raise ValueError(
+                "No se puede eliminar la sala porque tiene reservas asociadas."
+            )
+
+        except ValueError:
+            cnn.rollback()
+            raise
+
+        except Exception:
+            cnn.rollback()
+            raise
+
+        finally:
+            cursor.close()
 
     @classmethod
-    def buscar_disponibles(cls, fecha, id_horario):
+    def buscar_disponibles(cls, fecha, id_horario, capacidad_minima=None):
 
         cnn = Conexion().obtener_conexion()
         cursor = cnn.cursor()
@@ -174,10 +279,17 @@ class Sala(ActiveRecord):
             WHERE fecha = %s
             AND id_horario = %s
         )
-        ORDER BY nombre
         """
 
-        cursor.execute(sql, (fecha, id_horario))
+        params = [fecha, id_horario]
+
+        if capacidad_minima is not None:
+            sql += " AND capacidad >= %s"
+            params.append(capacidad_minima)
+
+        sql += " ORDER BY nombre"
+
+        cursor.execute(sql, params)
         filas = cursor.fetchall()
         cursor.close()
 
@@ -196,11 +308,20 @@ class Sala(ActiveRecord):
         return None
 
     @classmethod
-    def buscar_todos(cls):
+    def buscar_todos(cls, capacidad_minima=None):
         cnn = Conexion().obtener_conexion()
         cursor = cnn.cursor()
-        sql = "SELECT id_sala, nombre, ubicacion, capacidad, estado FROM Sala ORDER BY nombre"
-        cursor.execute(sql)
+
+        sql = "SELECT id_sala, nombre, ubicacion, capacidad, estado FROM Sala"
+        params = ()
+
+        if capacidad_minima is not None:
+            sql += " WHERE capacidad >= %s"
+            params = (capacidad_minima,)
+
+        sql += " ORDER BY nombre"
+
+        cursor.execute(sql, params)
         filas = cursor.fetchall()
         cursor.close()
         return [cls(f[0], f[1], f[2], f[3], f[4]) for f in filas]
@@ -277,7 +398,7 @@ class Reserva(ActiveRecord):
         return self.__fecha
 
     @classmethod
-    def buscar_todos(cls):
+    def _consultar(cls, where="", params=()):
 
         cnn = Conexion().obtener_conexion()
         cursor = cnn.cursor()
@@ -316,11 +437,14 @@ class Reserva(ActiveRecord):
 
         INNER JOIN Horario h
             ON r.id_horario = h.id_horario
-
-        ORDER BY r.fecha, h.hora_inicio
         """
 
-        cursor.execute(sql)
+        if where:
+            sql += " WHERE " + where
+
+        sql += " ORDER BY r.fecha, h.hora_inicio"
+
+        cursor.execute(sql, params)
 
         filas = cursor.fetchall()
 
@@ -406,6 +530,23 @@ class Reserva(ActiveRecord):
 
         return reservas
 
+    @classmethod
+    def buscar_todos(cls):
+        return cls._consultar()
+
+    @classmethod
+    def buscar_por_id(cls, id_reserva):
+        reservas = cls._consultar("r.id_reserva = %s", (id_reserva,))
+        return reservas[0] if reservas else None
+
+    @classmethod
+    def buscar_por_usuario(cls, usuario):
+        return cls._consultar("r.id_usuario = %s", (usuario.obtener_id(),))
+
+    @classmethod
+    def buscar_por_sala(cls, sala):
+        return cls._consultar("r.id_sala = %s", (sala.obtener_id(),))
+
     def guardar(self):
 
         cnn = Conexion().obtener_conexion()
@@ -431,6 +572,14 @@ class Reserva(ActiveRecord):
 
             cnn.commit()
 
+        except MySQLdb.IntegrityError as e:
+            cnn.rollback()
+            if e.args[0] == 1062:
+                raise ValueError(
+                    "Ya existe una reserva para esa sala en esa fecha y horario."
+                )
+            raise
+
         except Exception:
             cnn.rollback()
             raise
@@ -439,12 +588,83 @@ class Reserva(ActiveRecord):
             cursor.close()
 
     def actualizar(self):
-        pass
+
+        if self.__id_reserva is None:
+            raise ValueError("No se puede actualizar una reserva sin ID.")
+
+        cnn = Conexion().obtener_conexion()
+        cursor = cnn.cursor()
+
+        try:
+
+            cursor.execute(
+                """
+                UPDATE Reserva
+                SET id_usuario = %s,
+                    id_sala = %s,
+                    id_horario = %s,
+                    fecha = %s
+                WHERE id_reserva = %s
+                """,
+                (
+                    self.__usuario.obtener_id(),
+                    self.__sala.obtener_id(),
+                    self.__horario.obtener_id(),
+                    self.__fecha,
+                    self.__id_reserva
+                )
+            )
+
+            if cursor.rowcount == 0:
+                raise ValueError(f"No existe una reserva con ID {self.__id_reserva}.")
+
+            cnn.commit()
+
+        except MySQLdb.IntegrityError:
+            cnn.rollback()
+            raise ValueError(
+                "El cambio genera una reserva duplicada para esa sala, fecha y horario."
+            )
+
+        except ValueError:
+            cnn.rollback()
+            raise
+
+        except Exception:
+            cnn.rollback()
+            raise
+
+        finally:
+            cursor.close()
 
     def eliminar(self):
-        pass
 
-    @classmethod
-    def buscar_por_id(cls, id_reserva):
-        pass
+        if self.__id_reserva is None:
+            raise ValueError("No se puede eliminar una reserva sin ID.")
+
+        cnn = Conexion().obtener_conexion()
+        cursor = cnn.cursor()
+
+        try:
+
+            cursor.execute(
+                "DELETE FROM Reserva WHERE id_reserva = %s",
+                (self.__id_reserva,)
+            )
+
+            if cursor.rowcount == 0:
+                raise ValueError(f"No existe una reserva con ID {self.__id_reserva}.")
+
+            cnn.commit()
+
+        except ValueError:
+            cnn.rollback()
+            raise
+
+        except Exception:
+            cnn.rollback()
+            raise
+
+        finally:
+            cursor.close()
 
